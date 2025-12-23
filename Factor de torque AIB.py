@@ -70,13 +70,17 @@ def _to_float(v: str) -> float:
     return float(v.replace(",", "."))
 
 
-def calcular_torque_factor_desde_parametros(params: dict) -> tuple[list[int], list[float], float, float]:
+def calcular_torque_factor_desde_parametros(
+    params: dict, radio_override: float | None = None
+) -> tuple[list[int], list[float], float, float]:
     """
     Devuelve:
       theta_list_deg, tf_values, K, phi
     """
-    required = ["A", "C", "P", "H", "I", "G", "R"]
-    missing = [k for k in required if k not in params]
+    required_base = ["A", "C", "P", "H", "I", "G"]
+    missing = [k for k in required_base if k not in params]
+    if radio_override is None and "R" not in params:
+        missing.append("R")
     if missing:
         raise ValueError(f"Faltan parámetros requeridos en el .txt: {', '.join(missing)}")
 
@@ -86,7 +90,7 @@ def calcular_torque_factor_desde_parametros(params: dict) -> tuple[list[int], li
     H = _to_float(params["H"])
     I = _to_float(params["I"])
     G = _to_float(params["G"])
-    R = _to_float(params["R"])
+    R = radio_override if radio_override is not None else _to_float(params["R"])
 
     step_deg = int(_to_float(params.get("step_deg", "15")))
 
@@ -156,11 +160,15 @@ def _format_resultados_txt(
     model = meta.get("model", "")
     step_deg = meta.get("step_deg", "15")
     torque_fabricante_90 = meta.get("torque_fabricante_90", "")
+    radio = meta.get("radio")
+    radio_name = meta.get("radio_name", "")
 
     lines = [
         RESULTS_BEGIN,
         f"model={model}".rstrip(),
         f"step_deg={step_deg}".rstrip(),
+        f"radio_name={radio_name}".rstrip(),
+        (f"R={radio:.6f}" if radio is not None else "R=").rstrip(),
         f"K={K:.6f}",
         f"phi_deg={np.degrees(phi):.6f}",
         f"torque_fabricante_90={torque_fabricante_90}".rstrip(),
@@ -177,7 +185,7 @@ def _upsert_resultados_en_txt(original: str, resultados_block: str) -> str:
     Inserta o reemplaza el bloque entre RESULTS_BEGIN y RESULTS_END.
     """
     pattern = re.compile(
-        re.escape(RESULTS_BEGIN) + r"[\s\S]*?" + re.escape(RESULTS_END) + r"\s*",
+        re.escape(RESULTS_BEGIN) + r"[\s\S]*" + re.escape(RESULTS_END) + r"\s*",
         re.MULTILINE,
     )
 
@@ -260,28 +268,66 @@ if __name__ == "__main__":
     )
     # endregion agent log
 
-    theta_list_deg, tf_values, K, phi = calcular_torque_factor_desde_parametros(kv)
+    def _extract_radios(params: dict) -> list[tuple[str, float]]:
+        radios: list[tuple[str, float]] = []
+        for key in ("R1", "R2", "R3"):
+            if key in params:
+                try:
+                    radios.append((key, _to_float(params[key])))
+                except ValueError as e:
+                    raise ValueError(f"Valor inválido para {key}: {params[key]!r}") from e
+
+        if not radios and "R" in params:
+            try:
+                radios.append(("R", _to_float(params["R"])))
+            except ValueError as e:
+                raise ValueError(f"Valor inválido para R: {params['R']!r}") from e
+
+        if not radios:
+            raise ValueError("No se encontró ningún radio (R o R1/R2/R3) en el archivo de parámetros.")
+
+        return radios
+
+    radios = _extract_radios(kv)
     # region agent log
     _dbg(
         "H3",
-        "Factor de torque AIB.py:calcular_torque_factor_desde_parametros",
-        "Cálculo TF completo",
-        {"n": len(tf_values), "K": K, "phi_deg": float(np.degrees(phi))},
+        "Factor de torque AIB.py:_extract_radios",
+        "Radios detectados",
+        {"radios": radios},
         runId=args.run_id,
     )
     # endregion agent log
 
-    resultados_block = _format_resultados_txt(
-        theta_list_deg,
-        tf_values,
-        K,
-        phi,
-        meta={
-            "model": kv.get("model", ""),
-            "step_deg": kv.get("step_deg", "15"),
-            "torque_fabricante_90": kv.get("torque_fabricante_90", ""),
-        },
-    )
+    resultados_blocks: list[str] = []
+    for radio_name, radio_value in radios:
+        theta_list_deg, tf_values, K, phi = calcular_torque_factor_desde_parametros(kv, radio_override=radio_value)
+        # region agent log
+        _dbg(
+            "H3",
+            "Factor de torque AIB.py:calcular_torque_factor_desde_parametros",
+            "Cálculo TF completo",
+            {"n": len(tf_values), "K": K, "phi_deg": float(np.degrees(phi)), "radio": radio_value, "radio_name": radio_name},
+            runId=args.run_id,
+        )
+        # endregion agent log
+
+        resultados_block = _format_resultados_txt(
+            theta_list_deg,
+            tf_values,
+            K,
+            phi,
+            meta={
+                "model": kv.get("model", ""),
+                "step_deg": kv.get("step_deg", "15"),
+                "torque_fabricante_90": kv.get("torque_fabricante_90", ""),
+                "radio": radio_value,
+                "radio_name": radio_name,
+            },
+        )
+        resultados_blocks.append(resultados_block)
+
+    resultados_block = "\n\n".join(resultados_blocks)
 
     out_path = Path(args.output_txt) if args.output_txt else (in_path.parent / "tf_results.txt")
     # region agent log

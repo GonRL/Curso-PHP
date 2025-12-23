@@ -2,17 +2,19 @@
 # Formato: clave=valor (o clave: valor)
 # Comentarios con # o //
 
-model=C-114D-143-86
-step_deg=15
+model= C-640D-305-168
+step_deg=10
 
 # Dimensiones (tabla fabricante / API linkage dimensions)
-A=111
-C=96
-P=116
-H=194.9 
-I=96
-G=78.7
-R=36.25
+A=210
+C=120.03    
+P=148.5
+H=262
+I=120
+G=111
+R1=47
+R2=41
+R3=35
 
 # Opcional: si el fabricante da Torque Factor a 90°
 # torque_fabricante_90=
